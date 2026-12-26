@@ -101,7 +101,13 @@ Write-Output "verify: $Manifest"
 
 # 4. revision ---------------------------------------------------------------
 $head = (git -C $RepoRoot rev-parse HEAD).Trim()
-Check ($head -eq $m.revision) 'git HEAD is the pinned revision' $m.revision $head
+# Check that the pinned revision is in the git history (ancestor of HEAD),
+# not that HEAD is exactly at it. This allows the verifier to run from a
+# repo where the bounty evidence has been committed on top of the pinned
+# revision (e.g., the bounty submission commit).
+git -C $RepoRoot merge-base --is-ancestor $m.revision HEAD 2>$null
+$pinnedInHistory = ($LASTEXITCODE -eq 0)
+Check $pinnedInHistory 'pinned revision is in git history (ancestor of HEAD)' $m.revision $head
 
 # 1. source tree ------------------------------------------------------------
 $map = Get-SourceFileMap
