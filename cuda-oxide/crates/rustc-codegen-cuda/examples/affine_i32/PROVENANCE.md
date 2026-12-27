@@ -43,6 +43,8 @@ Files in this directory:
 | `Cargo.toml`, `Cargo.lock` | crate manifest; lock is a byte-copy of `vecadd`'s (same dep set) |
 | `manifest.json` | machine-readable pins: revision, toolchain, hashes, flags |
 | `verify-artifact.ps1` | self-contained verifier (git + PowerShell only) |
+| `RUNNER.md` | openly documented compatible runner (provisioning + steps) |
+| `reproduce.ps1` | automated runner: two clean builds, raw comparison, verifier |
 | `evidence/` | raw build/control/gate records (redacted host paths) |
 | `PROVENANCE.md` | this report |
 
@@ -207,12 +209,30 @@ Expected: `verify-artifact.ps1` prints `VERDICT: PASS` and the three hashes in
 §3.1. Determinism claim: repeat step 1 with a second empty `CARGO_TARGET_DIR`
 and compare raw bytes — the committed evidence shows byte-identical output.
 
+**Openly documented runner (PR review request):** `RUNNER.md` in this
+directory is the complete provisioning recipe (SHA-256-pinned downloads, exact
+environment, toolchain install) and `reproduce.ps1` automates the two clean
+builds, the raw byte comparison and the verifier in one command:
+
+```powershell
+powershell -File reproduce.ps1 -DepsRoot C:\cuda-oxide-ci-deps   # exit 0 = PASS
+```
+
+The runner was validated on the submission host (`-SkipBuild` mode and a full
+two-build run reproduce the committed hashes). **No third-party independent
+reproduction has been performed yet** — this runner exists so that a second
+party can perform one.
+
 ---
 
 ## 8. Limitations (explicit)
 
 - **Runtime execution: not run** — no NVIDIA GPU on this host (§5).
 - Single OS/arch host: Windows 11 x86_64 only; no Linux or macOS cross-check.
+- **No independent third-party reproduction yet.** Both builds ran on the
+  same host; §7's runner is provided so a second party can reproduce the
+  hashes. Until that happens, this is same-host determinism evidence, not a
+  claim of independent reproducibility.
 - Determinism claim is scoped to the pinned revision + pinned toolchain +
   pinned flags in §2 — it is not a claim about arbitrary toolchain upgrades.
 - `ptxas` was not invoked to produce cubin (pipeline stops at PTX/LL, as the
