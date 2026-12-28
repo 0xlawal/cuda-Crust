@@ -153,33 +153,26 @@ if ($SkipBuild) {
 if (-not $WorkRoot) { $WorkRoot = Join-Path ([IO.Path]::GetTempPath()) 'cuda03-repro' }
 $oxDir = Join-Path $RepoRoot 'cuda-oxide'
 
-# Preserve the committed artifacts before the builds wipe them: the manifest
-# comparison below uses them to diagnose the one documented path-dependent
-# difference (the ModuleID line of affine_i32.opt.ll - RUNNER.md section 7).
-$committedDir = Join-Path $WorkRoot 'committed'
-New-Item -ItemType Directory -Force -Path $committedDir | Out-Null
-foreach ($n in $Artifacts) {
-    $p = Join-Path $ExampleDir $n
-    if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $committedDir $n) -Force }
-}
-
-# Returns the differing first lines when two LL files are byte-identical after
-# line 1 and both line-1s are the ModuleID record of this example (i.e. the
-# absolute checkout path differs, nothing else). Otherwise $null.
-function Get-ModuleIdPathVariance([string]$CommittedPath, [string]$LocalPath) {
-    if (-not (Test-Path -LiteralPath $CommittedPath -PathType Leaf)) { return $null }
+# Documented checkout-path normalization (manifest.normalization, RUNNER.md
+# section 7): ModuleID line 1 -> placeholder, crate-disambiguator tokens
+# Cs[0-9A-Za-z]+_ -> placeholder. build1 vs build2 are always compared RAW;
+# this is only for the comparison against the manifest hashes.
+function Get-NormalizedSha256([string]$Path) {
+    $t = [IO.File]::ReadAllText($Path)
+    $idx = $t.IndexOf("`n")
+    if ($idx -ge 0) {
+        $head = $t.Substring(0, $idx)
+        if ($head -match "^; ModuleID = '.*affine_i32\.ll'\r?$") {
+            $eol = if ($head.EndsWith("`r")) { "`r" } else { '' }
+            $t = "; ModuleID = '<BUILD PATH>'$eol" + $t.Substring($idx + 1)
+        }
+    }
+    $t = [regex]::Replace($t, 'Cs[0-9A-Za-z]+_', 'Cs<DISAMBIG>_')
+    $sha = [Security.Cryptography.SHA256]::Create()
     try {
-        $cText = [IO.File]::ReadAllText($CommittedPath)
-        $lText = [IO.File]::ReadAllText($LocalPath)
-    } catch { return $null }
-    $cIdx = $cText.IndexOf("`n"); $lIdx = $lText.IndexOf("`n")
-    if ($cIdx -lt 0 -or $lIdx -lt 0) { return $null }
-    $cHead = $cText.Substring(0, $cIdx); $lHead = $lText.Substring(0, $lIdx)
-    $cTail = $cText.Substring($cIdx + 1); $lTail = $lText.Substring($lIdx + 1)
-    if ($cTail -cne $lTail) { return $null }
-    if ($cHead -notmatch "^; ModuleID = '.*affine_i32\.ll'$") { return $null }
-    if ($lHead -notmatch "^; ModuleID = '.*affine_i32\.ll'$") { return $null }
-    return @{ Committed = $cHead; Local = $lHead }
+        ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($t)) |
+            ForEach-Object { $_.ToString('x2') }) -join ''
+    } finally { $sha.Dispose() }
 }
 
 function Invoke-CleanBuild([string]$Label, [string]$TargetDir) {
@@ -236,28 +229,31 @@ foreach ($n in $Artifacts) {
     $expectedBytes = [int]$mf.artifacts.$n.bytes
     $hashOk = ($sha -eq $expected)
     $sizeOk = ($bytes -eq $expectedBytes)
-    $flag = 'OK  '
-    if (-not ($identical -and $hashOk -and $sizeOk)) {
-        # build1 == build2 but the manifest hash differs: diagnose the one
-        # documented path-dependent byte (ModuleID line of affine_i32.opt.ll).
-        $v = if ($identical -and -not ($hashOk -and $sizeOk)) {
-            Get-ModuleIdPathVariance (Join-Path $committedDir $n) $b
-        } else { $null }
-        if ($v) {
-            $flag = 'NOTE'
+    if ($identical -and $hashOk -and $sizeOk) {
+        Write-Output ("OK   {0}  bytes={1} (manifest {2})  sha256={3}" -f $n, $bytes, $expectedBytes, $sha)
+        continue
+    }
+    # build1 == build2 but the manifest pins differ: this is either a real
+    # signal or the documented checkout-path dependence (RUNNER.md section 7).
+    if ($identical) {
+        $normWant = "$($mf.artifacts.$n.sha256_normalized)".ToLowerInvariant()
+        $normGot = Get-NormalizedSha256 $b
+        if ($normWant -and $normGot -eq $normWant) {
             $variance += $n
             Write-Output ("NOTE {0}  bytes={1} (manifest {2})  sha256={3}" -f $n, $bytes, $expectedBytes, $sha)
-            Write-Output '     build1 vs build2: BYTE IDENTICAL; differs from the committed copy in'
-            Write-Output '     LINE 1 ONLY - the absolute build path baked into the ModuleID record'
-            Write-Output '     (documented path dependence, RUNNER.md section 7):'
-            Write-Output "       committed : $($v.Committed)"
-            Write-Output "       local     : $($v.Local)"
+            Write-Output '     build1 vs build2: BYTE IDENTICAL; differs from the manifest only in the'
+            Write-Output '     documented checkout-path-dependent tokens (RUNNER.md section 7):'
+            if ($n -eq 'affine_i32.opt.ll') {
+                $l1 = ([IO.File]::ReadAllLines($b))[0]
+                Write-Output "       ModuleID line 1 (local): $l1"
+            }
+            Write-Output "     crate-disambiguator tokens: Cs[0-9A-Za-z]+_ (path-derived, rustc symbol names)"
+            Write-Output "     normalized sha256=$normGot matches manifest sha256_normalized"
             continue
         }
-        $flag = 'FAIL'
-        $ok = $false
     }
-    Write-Output ("{0} {1}  bytes={2} (manifest {3})  sha256={4}" -f $flag, $n, $bytes, $expectedBytes, $sha)
+    $ok = $false
+    Write-Output ("FAIL {0}  bytes={1} (manifest {2})  sha256={3}" -f $n, $bytes, $expectedBytes, $sha)
     if (-not $identical) { Write-Output "     build1 vs build2: BYTE DIFFERENCE" }
     if (-not $hashOk)    { Write-Output "     expected sha256 : $expected" }
 }
@@ -265,7 +261,7 @@ if (-not $ok) { Fail 'raw artifact comparison or manifest hash mismatch' }
 if ($variance.Count -eq 0) {
     Write-Output 'RAW COMPARISON: ALL_ARTIFACTS_BYTE_IDENTICAL (both builds match manifest)'
 } else {
-    Write-Output "RAW COMPARISON: ALL_ARTIFACTS_BYTE_IDENTICAL (both builds agree; $($variance.Count) path-dependent line(s) noted above)"
+    Write-Output "RAW COMPARISON: ALL_ARTIFACTS_BYTE_IDENTICAL (both builds agree; documented path-dependent tokens in $($variance.Count) artifact(s) noted above)"
 }
 
 # --- 7. full verifier (source tree, arch, revision) --------------------------

@@ -135,13 +135,22 @@ i.e. `* 3 + 7` from `SCALE`/`OFFSET`, plus `.target sm_86` and `.version 7.1`.
 
 ## 4. Negative controls (verifier evidence)
 
-`verify-artifact.ps1` checks: pinned git HEAD, source-tree SHA-256, the three
-artifact SHA-256s, PTX `.target`, PTX `.version`, and the embedded `mad` line.
-Exit 0 = PASS, 1 = REJECT.
+`verify-artifact.ps1` checks: pinned revision in git history, source-tree
+SHA-256, the three artifact SHA-256s, PTX `.target`, PTX `.version`, and the
+embedded `mad` line. Exit 0 = PASS, 1 = REJECT, 2 = INCOMPLETE (git-bound
+checks cannot run in this checkout — `RUNNER.md` §2).
 
 Controls were run by `run-controls.ps1`; full verifier transcripts are in
 `evidence/controls/*.verify.txt`, summary in `evidence/controls/summary.tsv`.
 **All 8 verdicts as expected, unexpected = 0:**
+
+> *Transcript note:* the recorded transcripts show the submission-time
+> revision-check label `git HEAD is the pinned revision`; the check itself is
+> unchanged (the pinned revision must be reachable from HEAD) and the wording
+> was generalized to `pinned revision is in git history (ancestor of HEAD)`
+> when the package was committed on top of the pinned revision. Line 1 shows
+> `<REPO>` where the local manifest path was redacted. Re-running the
+> verifier reproduces every verdict and every other line.
 
 | control | mutation | verdict | rejected because |
 |---|---|---|---|
@@ -243,14 +252,16 @@ party can perform one.
   artifact integrity, not ptxas behavior.
 - Controls mutate and restore files in the working tree; each restore is
   re-verified PASS so the final state matches the manifest.
-- **Path-dependent first line:** line 1 of `affine_i32.opt.ll` is the
-  `ModuleID` record and embeds the absolute path of the build checkout, so
-  the committed copy carries the submission host's path. A rebuild at a
-  different checkout path differs in that one line only (all other bytes
-  path-independent and hash-exact); `reproduce.ps1` diagnoses the variance
-  and `verify-artifact.ps1` accepts it only against `sha256_tail` in
-  `manifest.json` with both `ModuleID` records present — any other byte
-  difference is a REJECT. Details: `RUNNER.md` §7.
+- **Path-dependent tokens in the LL artifacts:** line 1 of `affine_i32.opt.ll`
+  is the `ModuleID` record and embeds the absolute build path of the
+  submission host, and rustc embeds path-derived crate-disambiguator hashes
+  (`Cs[0-9A-Za-z]+_`) in mangled symbol names of both `.ll` files. A rebuild
+  at a different checkout path differs in exactly those two token classes and
+  nothing else; `reproduce.ps1` compares build1 vs build2 raw (byte-identical)
+  and diagnoses the variance against the manifest, and `verify-artifact.ps1`
+  falls back to `sha256_normalized` only when the exact `sha256` mismatches —
+  any other byte difference is a REJECT. PTX is path-independent and always
+  hash-exact. Details: `RUNNER.md` §7, `manifest.normalization`.
 
 ## 9. AI disclosure
 

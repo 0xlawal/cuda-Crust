@@ -37,7 +37,7 @@ No allocation, no atomics, no I/O. `main()` never launches the kernel
 | `Cargo.toml`, `Cargo.lock` | crate manifest; lock is a byte-copy of `vecadd`'s (same dep set) |
 | `affine_i32.ptx` / `.ll` / `.opt.ll` | the pipeline outputs being proven (2067 / 6135 / 4386 bytes) |
 | `manifest.json` | machine-readable pins: revision, toolchain, flags, hashes, arch, comparison verdict |
-| `verify-artifact.ps1` | self-contained verifier (git + PowerShell only), exit 0 = PASS |
+| `verify-artifact.ps1` | self-contained verifier (git + PowerShell only), exit 0 = PASS / 1 = REJECT / 2 = INCOMPLETE |
 | `RUNNER.md` | **openly documented compatible runner**: provisioning, pins, steps |
 | `reproduce.ps1` | automated runner: two clean builds + raw byte comparison + verifier |
 | `PROVENANCE.md` | full report: pins table, two-build method, controls, limitations, AI disclosure |
@@ -105,13 +105,16 @@ claim of independent reproducibility is made.
 - No independent third-party reproduction yet (enabled by `RUNNER.md` /
   `reproduce.ps1`).
 - `ptxas`/cubin not produced (pipeline stops at PTX/LL by design).
-- **Path-dependent line:** line 1 of `affine_i32.opt.ll` is the `ModuleID`
-  record and embeds the absolute build path of the submission host (the
-  committed copy therefore contains that host's path). A rebuild at another
-  checkout path differs in that one line only; `reproduce.ps1` diagnoses it
-  and `verify-artifact.ps1` accepts it only when every other byte matches
-  `sha256_tail` in `manifest.json` (`RUNNER.md` §7). All other bytes of all
-  three artifacts are path-independent and hash-exact everywhere.
+- **Path-dependent tokens in the LL artifacts:** line 1 of `affine_i32.opt.ll`
+  is the `ModuleID` record and embeds the absolute build path, and rustc
+  embeds path-derived crate-disambiguator hashes (`Cs<alnum>_`) in mangled
+  symbol names of both `.ll` files — so the committed copies carry the
+  submission host's path. A rebuild at another checkout path differs in
+  exactly those tokens and nothing else; `reproduce.ps1` diagnoses it and
+  `verify-artifact.ps1` falls back to `sha256_normalized` in `manifest.json`
+  only when the exact `sha256` mismatches — any other byte difference is a
+  REJECT. `affine_i32.ptx` is path-independent and always hash-exact
+  (`RUNNER.md` §7).
 
 ## Reproducibility & pins
 

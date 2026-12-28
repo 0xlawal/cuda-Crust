@@ -200,30 +200,40 @@ Any deviation (a different hash, a REJECT) is a real signal — please report it
 with the host OS, `rustc -V`, `cargo oxide --version`, `llc --version`,
 `nvcc --version` and the full `reproduce.ps1` output.
 
-**One documented exception: line 1 of `affine_i32.opt.ll`.** The `opt` pass
-records the absolute path of its input file in the `ModuleID` record:
+**Documented exception: checkout-path-dependent tokens in the LL artifacts.**
+A rebuild at a *different* checkout path differs from the committed copies in
+exactly two token classes (and nothing else):
 
-```
-; ModuleID = '<checkout>\cuda-oxide\crates\rustc-codegen-cuda\examples\affine_i32\affine_i32.ll'
-```
+1. **`ModuleID` line 1 of `affine_i32.opt.ll`** — the `opt` pass records the
+   absolute path of its input file:
 
-On a machine whose checkout lives at a *different* path, a rebuild therefore
-differs from the committed copy **in that single line only** — every other
-byte is identical, and the two builds still agree with each other byte for
-byte. The tooling makes this loud instead of failing:
+   ```
+   ; ModuleID = '<checkout>\cuda-oxide\crates\rustc-codegen-cuda\examples\affine_i32\affine_i32.ll'
+   ```
 
-- `reproduce.ps1` prints a `NOTE` for the artifact showing both line-1s and
-  reports `RAW COMPARISON: ALL_ARTIFACTS_BYTE_IDENTICAL (both builds agree;
-  1 path-dependent line(s) noted above)`;
-- `verify-artifact.ps1` accepts a difference confined to line 1 **only** when
-  the SHA-256 of everything after line 1 equals `sha256_tail` in
-  `manifest.json` *and* both line-1s are `ModuleID` records of this example.
-  Any other byte difference — in any artifact — is still a `REJECT`.
+2. **Crate-disambiguator tokens in mangled symbol names** — rustc derives a
+   hash from each local crate's root path and embeds it in symbols as
+   `Cs` + alphanumerics + `_` (e.g. `CsjsqjQWmZaBS_10affine_i32`). Both
+   `affine_i32.ll` and `affine_i32.opt.ll` contain these; their *length* never
+   changes, only the characters.
 
-At the reference path above the hashes match `manifest.json` exactly and no
-`NOTE` appears. The committed artifact's line 1 carries the original
-submission host's build path; rebuilding it would change the hash the
-maintainer already verified, so it is left byte-exact and documented here.
+Every other byte is identical, and two builds on the same machine remain
+byte-identical to each other. The tooling makes this loud instead of failing:
+
+- `reproduce.ps1` compares build1 vs build2 **raw** (must be byte-identical),
+  then against the manifest: when the raw pins differ it re-hashes the file
+  after the documented normalization (`manifest.normalization`: line 1 →
+  `<BUILD PATH>`, `Cs[0-9A-Za-z]+_` → `Cs<DISAMBIG>_`) and prints a `NOTE`
+  with the local `ModuleID` line and the matching `sha256_normalized`;
+- `verify-artifact.ps1` checks the exact `sha256` **first**; only on a
+  mismatch does it fall back to `sha256_normalized`. Any byte outside the two
+  documented token classes still fails → `REJECT`. `affine_i32.ptx` has no
+  path-dependent token at all and is always checked by exact `sha256` only.
+
+At the reference path above the exact hashes match `manifest.json` and no
+`NOTE` appears. The committed artifacts carry the submission host's
+path-derived tokens; rebuilding them would change the hashes the maintainer
+already verified, so they are left byte-exact and documented here instead.
 
 ## 8. What this runner does *not* cover
 

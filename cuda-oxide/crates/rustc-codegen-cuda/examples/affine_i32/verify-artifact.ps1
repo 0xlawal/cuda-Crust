@@ -53,6 +53,28 @@ function Get-Sha256([string]$Path) {
     (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
 }
 
+# Documented checkout-path normalization (manifest.normalization, RUNNER.md
+# section 7): (1) ModuleID line 1 -> placeholder, (2) crate-disambiguator
+# tokens Cs[0-9A-Za-z]+_ -> placeholder. Used only as a fallback when the
+# exact sha256 mismatches; every non-path-dependent byte must still match.
+function Get-NormalizedSha256([string]$Path) {
+    $t = [IO.File]::ReadAllText($Path)
+    $idx = $t.IndexOf("`n")
+    if ($idx -ge 0) {
+        $head = $t.Substring(0, $idx)
+        if ($head -match "^; ModuleID = '.*affine_i32\.ll'\r?$") {
+            $eol = if ($head.EndsWith("`r")) { "`r" } else { '' }
+            $t = "; ModuleID = '<BUILD PATH>'$eol" + $t.Substring($idx + 1)
+        }
+    }
+    $t = [regex]::Replace($t, 'Cs[0-9A-Za-z]+_', 'Cs<DISAMBIG>_')
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($t)) |
+            ForEach-Object { $_.ToString('x2') }) -join ''
+    } finally { $sha.Dispose() }
+}
+
 function Get-Sha256OfText([string]$Text) {
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
@@ -193,32 +215,20 @@ foreach ($p in $m.artifacts.PSObject.Properties) {
         Check $true "artifact $name sha256" $want $got
         continue
     }
-    # Documented path dependence: affine_i32.opt.ll line 1 embeds the absolute
-    # build path (ModuleID record), so a rebuild at another checkout path
-    # differs from the committed copy in line 1 only. Accept that narrow case
-    # (tail sha256 must match the manifest and both line-1s must be ModuleID
-    # records of this example); anything else is a genuine mismatch.
-    $tailWant = $p.Value.sha256_tail
-    if ($tailWant) {
-        try { $bytes = [IO.File]::ReadAllBytes($file) } catch { $bytes = $null }
-        if ($bytes) {
-            $idx = [Array]::IndexOf($bytes, [byte]10)
-            if ($idx -gt 0) {
-                $sha = [Security.Cryptography.SHA256]::Create()
-                try {
-                    $tailGot = ($sha.ComputeHash($bytes, $idx + 1, $bytes.Length - $idx - 1) |
-                        ForEach-Object { $_.ToString('x2') }) -join ''
-                } finally { $sha.Dispose() }
-                $line1 = [Text.Encoding]::UTF8.GetString($bytes, 0, $idx).TrimEnd("`r")
-                if ($tailGot -eq "$tailWant".ToLowerInvariant() -and
-                    $line1 -match "^; ModuleID = '.*affine_i32\.ll'$") {
-                    Write-Output "  [OK]   artifact $name sha256 (line-1 path variance accepted - every other byte matches)"
-                    Write-Output "         committed line 1: ; ModuleID = '<build checkout path>\affine_i32.ll'"
-                    Write-Output "         local line 1    : $line1"
-                    $script:passed++
-                    continue
-                }
-            }
+    # Documented checkout-path dependence (RUNNER.md section 7): line 1 of
+    # affine_i32.opt.ll embeds the absolute build path (ModuleID record) and
+    # rustc embeds path-derived crate-disambiguator hashes (Cs<alnum>_) in
+    # mangled symbol names of the LL files. Fallback: the file must normalize
+    # exactly to the manifest's sha256_normalized - every other byte identical.
+    $normWant = $p.Value.sha256_normalized
+    if ($normWant) {
+        $normGot = Get-NormalizedSha256 $file
+        if ($normGot -eq "$normWant".ToLowerInvariant()) {
+            Write-Output "  [OK]   artifact $name sha256 (path-dependent tokens normalized - RUNNER.md section 7)"
+            Write-Output "         raw        : $got"
+            Write-Output "         normalized : $normGot"
+            $script:passed++
+            continue
         }
     }
     Check $false "artifact $name sha256" $want $got
