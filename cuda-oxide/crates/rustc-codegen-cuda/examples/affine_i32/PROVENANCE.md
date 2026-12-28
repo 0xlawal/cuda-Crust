@@ -199,7 +199,7 @@ cargo oxide build affine_i32 --arch sm_86
 
 # 2. verify against the committed manifest
 cd cuda-oxide/crates/rustc-codegen-cuda/examples/affine_i32
-powershell -File verify-artifact.ps1     # exit 0 = PASS, 1 = REJECT
+powershell -File verify-artifact.ps1     # exit 0 = PASS, 1 = REJECT, 2 = INCOMPLETE
 
 # 3. check hashes match
 Get-FileHash affine_i32.ptx, affine_i32.ll, affine_i32.opt.ll -Algorithm SHA256
@@ -208,6 +208,9 @@ Get-FileHash affine_i32.ptx, affine_i32.ll, affine_i32.opt.ll -Algorithm SHA256
 Expected: `verify-artifact.ps1` prints `VERDICT: PASS` and the three hashes in
 §3.1. Determinism claim: repeat step 1 with a second empty `CARGO_TARGET_DIR`
 and compare raw bytes — the committed evidence shows byte-identical output.
+Exit 2 (INCOMPLETE) only occurs when the git-bound checks cannot run in the
+current checkout (verified in place in `Solizardking/Crust`, or a shallow
+clone); the artifact/PTX checks still run — see `RUNNER.md` §2.
 
 **Openly documented runner (PR review request):** `RUNNER.md` in this
 directory is the complete provisioning recipe (SHA-256-pinned downloads, exact
@@ -240,6 +243,14 @@ party can perform one.
   artifact integrity, not ptxas behavior.
 - Controls mutate and restore files in the working tree; each restore is
   re-verified PASS so the final state matches the manifest.
+- **Path-dependent first line:** line 1 of `affine_i32.opt.ll` is the
+  `ModuleID` record and embeds the absolute path of the build checkout, so
+  the committed copy carries the submission host's path. A rebuild at a
+  different checkout path differs in that one line only (all other bytes
+  path-independent and hash-exact); `reproduce.ps1` diagnoses the variance
+  and `verify-artifact.ps1` accepts it only against `sha256_tail` in
+  `manifest.json` with both `ModuleID` records present — any other byte
+  difference is a REJECT. Details: `RUNNER.md` §7.
 
 ## 9. AI disclosure
 

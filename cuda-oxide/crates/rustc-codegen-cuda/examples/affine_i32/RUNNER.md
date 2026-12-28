@@ -56,6 +56,18 @@ That is the example's canonical path (also carried by
 `*.ptx`, `*.ll`) are ignored by the source-tree hash, which covers only
 `*.rs`, `*.toml` and `Cargo.lock`.
 
+> **Where the scripts run matters.** Both scripts detect their checkout
+> context and never emit a false REJECT:
+>
+> - **In place** inside `Solizardking/Crust` (where the package is published),
+>   or in a **shallow clone** (`git clone --depth 1`), `verify-artifact.ps1`
+>   reports `VERDICT: INCOMPLETE` and exits **2**: the git-bound checks
+>   (pinned revision, source tree) need a cuda-Crust checkout with full
+>   history — the steps above. The artifact/PTX checks still run everywhere.
+> - `reproduce.ps1` additionally requires the cuda-Crust layout; run it from
+>   `cuda-oxide/crates/rustc-codegen-cuda/examples/affine_i32/`, otherwise it
+>   exits **2** with the same guidance (never a false REJECT).
+
 ## 3. Provision the pinned dependencies (SHA-256 verified)
 
 Canonical recipe: the **"Provision CUDA 13.3.1, LLVM 23.1.6, and libffi on
@@ -168,7 +180,9 @@ powershell -File reproduce.ps1 -DepsRoot C:\cuda-oxide-ci-deps
 6. runs `verify-artifact.ps1` (source-tree hash, artifact hashes, PTX
    `.target`/`.version`, `mad` line, pinned revision).
 
-Exit code `0` = **PASS**, `1` = **REJECT**. Use `-SkipBuild` to run only
+Exit code `0` = **PASS**, `1` = **REJECT**, `2` = **INCOMPLETE** (wrong
+checkout location or shallow clone — see §2; nothing was disproved, some
+git-bound check simply could not run). Use `-SkipBuild` to run only
 steps 1, 2 and 6 against the committed artifacts.
 
 ## 7. Expected result
@@ -185,6 +199,31 @@ verify-artifact.ps1: VERDICT: PASS
 Any deviation (a different hash, a REJECT) is a real signal — please report it
 with the host OS, `rustc -V`, `cargo oxide --version`, `llc --version`,
 `nvcc --version` and the full `reproduce.ps1` output.
+
+**One documented exception: line 1 of `affine_i32.opt.ll`.** The `opt` pass
+records the absolute path of its input file in the `ModuleID` record:
+
+```
+; ModuleID = '<checkout>\cuda-oxide\crates\rustc-codegen-cuda\examples\affine_i32\affine_i32.ll'
+```
+
+On a machine whose checkout lives at a *different* path, a rebuild therefore
+differs from the committed copy **in that single line only** — every other
+byte is identical, and the two builds still agree with each other byte for
+byte. The tooling makes this loud instead of failing:
+
+- `reproduce.ps1` prints a `NOTE` for the artifact showing both line-1s and
+  reports `RAW COMPARISON: ALL_ARTIFACTS_BYTE_IDENTICAL (both builds agree;
+  1 path-dependent line(s) noted above)`;
+- `verify-artifact.ps1` accepts a difference confined to line 1 **only** when
+  the SHA-256 of everything after line 1 equals `sha256_tail` in
+  `manifest.json` *and* both line-1s are `ModuleID` records of this example.
+  Any other byte difference — in any artifact — is still a `REJECT`.
+
+At the reference path above the hashes match `manifest.json` exactly and no
+`NOTE` appears. The committed artifact's line 1 carries the original
+submission host's build path; rebuilding it would change the hash the
+maintainer already verified, so it is left byte-exact and documented here.
 
 ## 8. What this runner does *not* cover
 

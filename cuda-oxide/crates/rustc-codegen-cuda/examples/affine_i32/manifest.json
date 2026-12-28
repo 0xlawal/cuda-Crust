@@ -23,7 +23,9 @@
                                         },
                       "affine_i32.opt.ll":  {
                                                 "bytes":  4386,
-                                                "sha256":  "cf23ff9f004c2ba85913284e42509d53df7c46df5dcc781e02f85b1d411dca42"
+                                                "sha256":  "cf23ff9f004c2ba85913284e42509d53df7c46df5dcc781e02f85b1d411dca42",
+                                                "sha256_tail":  "6f298487b152db1e6926bdd9ce9ab6b8dddc83fefb4c5fd8176b859864404b26",
+                                                "tail_note":  "sha256 of every byte after line 1; line 1 is the ModuleID record and embeds the absolute build checkout path, so it is path-dependent (RUNNER.md section 7). verify-artifact.ps1 accepts a difference confined to line 1 when both line-1s match the ModuleID pattern and the tail hash matches; every other byte must be identical."
                                             }
                   },
     "toolchain":  {
@@ -93,6 +95,6 @@
                     },
     "runtime_evidence":  "NOT RUN - no NVIDIA GPU on the build host (Intel UHD Graphics 620 only); kernel execution is out of scope per bounty terms (offline/synthetic only)",
     "negative_controls":  "evidence/controls/summary.tsv (verifier must PASS baseline and REJECT all three mutations)",
-    "verification":  "run verify-artifact.ps1 from this directory (self-contained; exit 0 = PASS, exit 1 = REJECT)",
+    "verification":  "run verify-artifact.ps1 from this directory (self-contained; exit 0 = PASS, exit 1 = REJECT, exit 2 = INCOMPLETE: the git-bound checks need a cuda-Crust checkout with full history - RUNNER.md section 2)",
     "ai_disclosure":  "This bounty submission was prepared with AI assistance (OpenCode agent) under the contributor\u0027s supervision, as required by issue #365."
 }

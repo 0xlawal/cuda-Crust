@@ -1,0 +1,5 @@
+# CUDA-03 evidence package: never normalize line endings.
+# The committed PTX/LL artifacts are build-emitted bytes (CRLF where the
+# pipeline emitted CRLF); a checkout must return them byte-exact or the
+# sha256 pins in manifest.json cannot round-trip.
+* -text

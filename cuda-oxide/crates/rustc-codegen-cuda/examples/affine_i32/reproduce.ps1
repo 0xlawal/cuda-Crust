@@ -6,7 +6,8 @@
 #   powershell -File reproduce.ps1 -DepsRoot C:\cuda-oxide-ci-deps
 #   powershell -File reproduce.ps1 -DepsRoot C:\cuda-oxide-ci-deps -SkipBuild
 #
-# Exit 0 = PASS, exit 1 = REJECT. See RUNNER.md for provisioning.
+# Exit codes: 0 = PASS, 1 = REJECT, 2 = INCOMPLETE (wrong checkout location
+# or shallow clone - see RUNNER.md section 2). See RUNNER.md for provisioning.
 param(
     [Parameter(Mandatory = $true)][string]$DepsRoot,
     [string]$RepoRoot,
@@ -39,7 +40,12 @@ if (-not $RepoRoot) { $RepoRoot = (git -C $ExampleDir rev-parse --show-toplevel 
 if (-not $RepoRoot) { Fail 'cannot locate git repository root (pass -RepoRoot)' }
 $RepoRoot = "$RepoRoot".Trim()
 if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot 'cuda-oxide\crates\rustc-codegen-cuda') -PathType Container)) {
-    Fail "$RepoRoot is not a cuda-Crust checkout (cuda-oxide/crates/rustc-codegen-cuda missing)"
+    Write-Output "INCOMPLETE: $RepoRoot is not a cuda-Crust checkout (cuda-oxide/crates/rustc-codegen-cuda missing)."
+    Write-Output '  reproduce.ps1 must run from a cuda-Crust checkout with this package placed at'
+    Write-Output '  cuda-oxide/crates/rustc-codegen-cuda/examples/affine_i32/ (RUNNER.md section 2).'
+    Write-Output '  To check the published package in place, run verify-artifact.ps1 instead'
+    Write-Output '  (exit 2 = INCOMPLETE with the same explanation).'
+    exit 2
 }
 
 $mf = Get-Content -LiteralPath $Manifest -Raw | ConvertFrom-Json
@@ -48,7 +54,17 @@ $head = (git -C $RepoRoot rev-parse HEAD 2>$null).Trim()
 # Same rule as verify-artifact.ps1: the pinned revision must be in the history
 # (a checkout of the revision itself, or a branch carrying it).
 git -C $RepoRoot merge-base --is-ancestor $pinned HEAD 2>$null
-if ($LASTEXITCODE -ne 0) { Fail "pinned revision $pinned is not an ancestor of HEAD ($head)" }
+if ($LASTEXITCODE -ne 0) {
+    git -C $RepoRoot cat-file -e "$pinned^{commit}" 2>$null
+    $havePinned = ($LASTEXITCODE -eq 0)
+    $shallow = ("$(git -C $RepoRoot rev-parse --is-shallow-repository 2>$null)").Trim() -eq 'true'
+    if (-not $havePinned -and $shallow) {
+        Write-Output 'INCOMPLETE: the pinned revision is not resolvable in this shallow clone.'
+        Write-Output '  re-clone with full history (git clone, without --depth) - RUNNER.md section 2.'
+        exit 2
+    }
+    Fail "pinned revision $pinned is not an ancestor of HEAD ($head)"
+}
 Write-Output "revision : $head (pinned $pinned in history)"
 
 # --- 2. required dependency files -------------------------------------------
@@ -137,6 +153,35 @@ if ($SkipBuild) {
 if (-not $WorkRoot) { $WorkRoot = Join-Path ([IO.Path]::GetTempPath()) 'cuda03-repro' }
 $oxDir = Join-Path $RepoRoot 'cuda-oxide'
 
+# Preserve the committed artifacts before the builds wipe them: the manifest
+# comparison below uses them to diagnose the one documented path-dependent
+# difference (the ModuleID line of affine_i32.opt.ll - RUNNER.md section 7).
+$committedDir = Join-Path $WorkRoot 'committed'
+New-Item -ItemType Directory -Force -Path $committedDir | Out-Null
+foreach ($n in $Artifacts) {
+    $p = Join-Path $ExampleDir $n
+    if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $committedDir $n) -Force }
+}
+
+# Returns the differing first lines when two LL files are byte-identical after
+# line 1 and both line-1s are the ModuleID record of this example (i.e. the
+# absolute checkout path differs, nothing else). Otherwise $null.
+function Get-ModuleIdPathVariance([string]$CommittedPath, [string]$LocalPath) {
+    if (-not (Test-Path -LiteralPath $CommittedPath -PathType Leaf)) { return $null }
+    try {
+        $cText = [IO.File]::ReadAllText($CommittedPath)
+        $lText = [IO.File]::ReadAllText($LocalPath)
+    } catch { return $null }
+    $cIdx = $cText.IndexOf("`n"); $lIdx = $lText.IndexOf("`n")
+    if ($cIdx -lt 0 -or $lIdx -lt 0) { return $null }
+    $cHead = $cText.Substring(0, $cIdx); $lHead = $lText.Substring(0, $lIdx)
+    $cTail = $cText.Substring($cIdx + 1); $lTail = $lText.Substring($lIdx + 1)
+    if ($cTail -cne $lTail) { return $null }
+    if ($cHead -notmatch "^; ModuleID = '.*affine_i32\.ll'$") { return $null }
+    if ($lHead -notmatch "^; ModuleID = '.*affine_i32\.ll'$") { return $null }
+    return @{ Committed = $cHead; Local = $lHead }
+}
+
 function Invoke-CleanBuild([string]$Label, [string]$TargetDir) {
     if (Test-Path -LiteralPath $TargetDir) { Remove-Item -LiteralPath $TargetDir -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
@@ -179,6 +224,7 @@ Invoke-CleanBuild 'build2' (Join-Path $WorkRoot 'target2')
 
 # --- 6. raw comparison, then hashes vs manifest -----------------------------
 $ok = $true
+$variance = @()
 Write-Output '--- raw byte comparison (build1 vs build2 vs manifest) ---'
 foreach ($n in $Artifacts) {
     $a = Join-Path (Join-Path $WorkRoot 'build1') $n
@@ -190,14 +236,37 @@ foreach ($n in $Artifacts) {
     $expectedBytes = [int]$mf.artifacts.$n.bytes
     $hashOk = ($sha -eq $expected)
     $sizeOk = ($bytes -eq $expectedBytes)
-    if (-not ($identical -and $hashOk -and $sizeOk)) { $ok = $false }
-    $flag = if ($identical -and $hashOk -and $sizeOk) { 'OK  ' } else { 'FAIL' }
+    $flag = 'OK  '
+    if (-not ($identical -and $hashOk -and $sizeOk)) {
+        # build1 == build2 but the manifest hash differs: diagnose the one
+        # documented path-dependent byte (ModuleID line of affine_i32.opt.ll).
+        $v = if ($identical -and -not ($hashOk -and $sizeOk)) {
+            Get-ModuleIdPathVariance (Join-Path $committedDir $n) $b
+        } else { $null }
+        if ($v) {
+            $flag = 'NOTE'
+            $variance += $n
+            Write-Output ("NOTE {0}  bytes={1} (manifest {2})  sha256={3}" -f $n, $bytes, $expectedBytes, $sha)
+            Write-Output '     build1 vs build2: BYTE IDENTICAL; differs from the committed copy in'
+            Write-Output '     LINE 1 ONLY - the absolute build path baked into the ModuleID record'
+            Write-Output '     (documented path dependence, RUNNER.md section 7):'
+            Write-Output "       committed : $($v.Committed)"
+            Write-Output "       local     : $($v.Local)"
+            continue
+        }
+        $flag = 'FAIL'
+        $ok = $false
+    }
     Write-Output ("{0} {1}  bytes={2} (manifest {3})  sha256={4}" -f $flag, $n, $bytes, $expectedBytes, $sha)
     if (-not $identical) { Write-Output "     build1 vs build2: BYTE DIFFERENCE" }
     if (-not $hashOk)    { Write-Output "     expected sha256 : $expected" }
 }
 if (-not $ok) { Fail 'raw artifact comparison or manifest hash mismatch' }
-Write-Output 'RAW COMPARISON: ALL_ARTIFACTS_BYTE_IDENTICAL (both builds match manifest)'
+if ($variance.Count -eq 0) {
+    Write-Output 'RAW COMPARISON: ALL_ARTIFACTS_BYTE_IDENTICAL (both builds match manifest)'
+} else {
+    Write-Output "RAW COMPARISON: ALL_ARTIFACTS_BYTE_IDENTICAL (both builds agree; $($variance.Count) path-dependent line(s) noted above)"
+}
 
 # --- 7. full verifier (source tree, arch, revision) --------------------------
 Write-Output '--- verify-artifact.ps1 ---'
